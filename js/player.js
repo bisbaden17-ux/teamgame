@@ -191,19 +191,21 @@ function loop(startAt, frame) {
 
 // ---------- 1. 핀볼 ----------
 function gPinball(g, startAt) {
+  main.style.padding = "0";
   main.innerHTML = `<canvas class="pcanvas" id="cv"></canvas>
-    <div class="center" style="gap:8px;padding-top:8px">
-      <div id="pmsg" class="muted">내 공은 노란 이름이에요</div>
+    <div class="center" style="gap:6px;padding:8px 12px 12px">
+      <div id="pmsg" class="muted">하얀 테두리가 내 공이에요</div>
       <button class="btn" id="bump" style="width:100%;background:#f59e0b;font-size:24px;padding:16px" disabled>⬆️ 튕기기 (한 번만!)</button></div>`;
   const cv = $("#cv"), ctx = cv.getContext("2d");
-  let balls = [], prev = null, cur = null, curAt = 0, out = {};
+  let balls = [], prev = null, cur = null, curAt = 0, out = {}, lastT = performance.now();
+  const cam = PB.makeCam();
   const usedKey = `tg_bump_${S.code}_${startAt}`;
   let used = !!localStorage.getItem(usedKey);
   const offs = [
     onValue(R(S.code, `g/${g}/balls`), (s) => { balls = s.val() || []; }),
     onValue(R(S.code, `g/${g}/f`), (s) => {
       const f = s.val(); if (!f) return;
-      prev = cur; cur = { b: PB.decode(f.s), t: f.t }; curAt = performance.now();
+      prev = cur; cur = { b: PB.decode(f.s), t: f.t, e: f.e }; curAt = performance.now();
     }),
     onValue(R(S.code, `g/${g}/out`), (s) => { out = s.val() || {}; }),
   ];
@@ -214,33 +216,34 @@ function gPinball(g, startAt) {
     if (navigator.vibrate) navigator.vibrate(60);
   };
   const stopLoop = loop(startAt, (el) => {
-    const w = cv.clientWidth, h = cv.clientHeight;
-    if (cv.width !== Math.round(w * devicePixelRatio)) { cv.width = Math.round(w * devicePixelRatio); cv.height = Math.round(h * devicePixelRatio); }
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const pt = performance.now(), dt = Math.min(0.05, (pt - lastT) / 1000); lastT = pt;
     const myOut = out[S.pid] != null;
     const btn = $("#bump");
-    btn.disabled = used || myOut || el < 0;
+    btn.disabled = used || myOut || el < 0 || (cur && cur.e);
     btn.textContent = used ? "튕기기 사용함" : "⬆️ 튕기기 (한 번만!)";
-    $("#pmsg").innerHTML = myOut ? `<b style="color:#f87171">탈락! (${out[S.pid]}번째)</b> 우리 팀을 응원하세요` : "내 공은 노란 이름이에요";
-    if (!cur) {
-      // 시작 전: 공 목록만 있으면 판만 그리기
-      PB.draw(ctx, cv.width, cv.height, [], 0);
-      return;
+    $("#pmsg").innerHTML = myOut ? `<b style="color:#f87171">탈락! (${out[S.pid]}번째)</b> 우리 팀을 응원하세요` : "하얀 테두리가 내 공이에요";
+    const r = balls.length <= 30 ? 12 : 10;
+    let list = [], t = 0;
+    if (cur) {
+      const a = Math.min(1, (pt - curAt) / 110);
+      t = prev ? prev.t + (cur.t - prev.t) * a : cur.t;
+      list = balls.map((b, i) => {
+        const c = cur.b[i]; if (!c) return null;
+        const p = prev && prev.b[i];
+        const pos = p ? { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a } : c;
+        return { ...pos, r, alive: true, name: b.name, me: b.id === S.pid, color: S.config.teams[b.team].color };
+      });
     }
-    const a = Math.min(1, (performance.now() - curAt) / 110);
-    const pos = cur.b.map((c, i) => {
-      if (!c) return null;
-      const p = prev && prev.b[i];
-      return p ? { x: p.x + (c.x - p.x) * a, y: p.y + (c.y - p.y) * a } : c;
-    });
-    const t = prev ? prev.t + (cur.t - prev.t) * a : cur.t;
-    const list = balls.map((b, i) => pos[i] ? {
-      ...pos[i], alive: true, name: b.name, me: b.id === S.pid, color: S.config.teams[b.team].color,
-    } : null).filter(Boolean);
-    // 내 공은 맨 위에 그리기
-    list.sort((x, y) => (x.me ? 1 : 0) - (y.me ? 1 : 0));
-    PB.draw(ctx, cv.width, cv.height, list, t, { names: false, fontSize: 10 });
+    const mine = list.find((b) => b && b.me);
+    const focus = PB.lastBall(list);
+    // 내 공이 살아 있으면 내 공을, 탈락했으면 꼴찌 공을 따라감
+    PB.follow(cam, mine || focus, dt, cur && cur.e ? 1.35 : 1);
+    PB.draw(ctx, cv.width, cv.height, list, t, cam, { dpr, focus: mine ? null : focus, viewH: 900 });
   });
-  return { stop() { stopLoop(); offs.forEach((o) => o()); } };
+  return { stop() { stopLoop(); offs.forEach((o) => o()); main.style.padding = ""; } };
 }
 
 // ---------- 2. 연타 ----------

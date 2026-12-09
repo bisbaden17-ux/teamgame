@@ -267,38 +267,44 @@ function runPinball(g, startAt) {
     <canvas id="cv"></canvas>
     <div class="side card-box"><h3>살아남은 공</h3><div id="alive"></div><h3 style="margin-top:20px">탈락</h3><div class="feed" id="feed"></div></div></div>`;
   const cv = $("#cv"), ctx = cv.getContext("2d");
-  let sim = null, ended = false, lastSend = 0, lastT = performance.now(), outUpd = {};
-  const used = new Set();
-  const offBalls = onValue(R(S.code, `g/${g}/balls`), (s) => {
-    const list = s.val() || [];
-    if (!sim) sim = PB.createSim(list);
-  });
+  let sim = null, ended = false, lastSend = 0, lastT = performance.now(), outUpd = {}, slow = 1;
+  const cam = PB.makeCam(), used = new Set(), feed = [];
+  const offBalls = onValue(R(S.code, `g/${g}/balls`), (s) => { if (!sim && s.val()) sim = PB.createSim(s.val()); });
   const offBump = onValue(R(S.code, `g/${g}/bump`), (s) => {
     Object.keys(s.val() || {}).forEach((id) => { if (!used.has(id) && sim && now() > startAt) { used.add(id); PB.bump(sim, id); } });
   });
-  const feed = [];
   const stopLoop = loop(startAt, (el) => {
-    const w = cv.clientWidth, h = cv.clientHeight;
-    if (cv.width !== w * devicePixelRatio) { cv.width = w * devicePixelRatio; cv.height = h * devicePixelRatio; }
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     const t = performance.now(), dt = Math.min(0.05, (t - lastT) / 1000); lastT = t;
     if (!sim) return;
-    if (el > 0 && !ended) {
+    const alive = sim.balls.filter((b) => b.alive);
+    // 2개 남고 골대 근처면 슬로모션
+    let want = 1, zoom = 1;
+    if (!ended && alive.length === 2 && alive.some((b) => b.y > PB.C.goalY - 260)) want = 0.45;
+    if (ended) { want = 0.35; zoom = 1.35; }
+    slow += (want - slow) * Math.min(1, dt * 6);
+    if (el > 0) {
       PB.step(sim, dt, (b) => {
         outUpd[`out/${b.id}`] = sim.out.length;
         feed.unshift(`${chip(b.team)} ${esc(b.name)}`);
-      });
-      const alive = sim.balls.filter((b) => b.alive);
-      if (alive.length <= 1 || sim.t > 150) { ended = true; setTimeout(() => finish(), 1800); }
+      }, slow);
+      if (!ended && (sim.balls.filter((b) => b.alive).length <= 1 || sim.t > 180)) { ended = true; setTimeout(finish, 2500); }
     }
+    const focus = PB.lastBall(sim.balls);
+    PB.follow(cam, focus, dt, zoom);
     if (t - lastSend > 100) {
       lastSend = t;
       update(R(S.code, `g/${g}`), { f: { s: PB.encode(sim), t: +sim.t.toFixed(3), e: ended ? 1 : 0 }, ...outUpd });
       outUpd = {};
-      const teams = teamsOf().map((x, i) => sim.balls.filter((b) => b.team === i && b.alive).length);
-      $("#alive").innerHTML = teamsOf().map((x, i) => `<div class="alive-row">${chip(i)} <b>${teams[i]}</b>개</div>`).join("");
-      $("#feed").innerHTML = feed.slice(0, 18).join("<br>");
+      const cnt = teamsOf().map((x, i) => sim.balls.filter((b) => b.team === i && b.alive).length);
+      $("#alive").innerHTML = teamsOf().map((x, i) => `<div class="alive-row">${chip(i)} <b>${cnt[i]}</b>개</div>`).join("")
+        + (ended && focus ? `<div style="margin-top:14px;font-size:26px;font-weight:900;color:#ffd23f">👑 ${esc(focus.name)}</div>` : "");
+      $("#feed").innerHTML = feed.slice(0, 16).join("<br>");
     }
-    PB.draw(ctx, cv.width, cv.height, sim.balls.map((b) => ({ ...b, color: teamsOf()[b.team].color })), sim.t, { fontSize: 10 });
+    const drawn = sim.balls.map((b) => ({ ...b, color: teamsOf()[b.team].color }));
+    PB.draw(ctx, cv.width, cv.height, drawn, sim.t, cam, { dpr, focus: focus ? drawn[sim.balls.indexOf(focus)] : null });
   });
   function finish() {
     if (!sim) return;
@@ -309,7 +315,7 @@ function runPinball(g, startAt) {
       const al = alive.filter((b) => b.team === i);
       if (al.length) {
         const top = alive.indexOf(al[0]);
-        return { team: i, score: 100000 - top, label: top === 0 ? `🏆 최후 생존: ${al[0].name}` : `생존: ${al[0].name}` };
+        return { team: i, score: 100000 - top, label: top === 0 ? `👑 최후 생존: ${al[0].name}` : `생존: ${al[0].name}` };
       }
       const last = Math.max(...mine.map((b) => b.outAt));
       return { team: i, score: last, label: `마지막 공 ${sec(last * 1000, 1)}초에 탈락` };
