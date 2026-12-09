@@ -21,6 +21,7 @@ function showSetup() {
   stopRunner();
   unsubs.forEach((u) => u()); unsubs = [];
   S.code = null; screenKey = "setup";
+  $("#endRoom").classList.add("hidden");
   $("#topinfo").textContent = ""; $("#topscore").innerHTML = "";
   main.innerHTML = `
     <div class="setup card-box">
@@ -41,6 +42,8 @@ function showSetup() {
 }
 
 async function createRoom() {
+  $("#create").disabled = true;
+  await cleanOldRooms();
   const total = +$("#total").value || 20, size = +$("#size").value || 4;
   const teams = planTeams(total, size);
   let code;
@@ -64,6 +67,7 @@ async function createRoom() {
 // ---------- 방 열기 ----------
 function openRoom(code) {
   S.code = code; screenKey = "";
+  $("#endRoom").classList.remove("hidden");
   unsubs.forEach((u) => u());
   unsubs = [
     onValue(R(code, "config"), (s) => { S.config = s.val(); if (!S.config) return showSetup(); render(); }),
@@ -470,7 +474,28 @@ function viewFinal(fresh) {
 }
 
 // ---------- 시작 ----------
-$("#newRoom").onclick = () => { if (!S.code || confirm("새 방을 만들까요? 지금 방은 닫히지 않고 남아 있어요.")) { localStorage.removeItem("tg_host_room"); history.replaceState(null, "", location.pathname); showSetup(); } };
+// 방 종료: 방 데이터를 모두 지우고, 학생 화면에는 '방이 종료되었어요'가 나옵니다
+$("#endRoom").onclick = async () => {
+  if (!S.code || !confirm(`${S.code}번 방을 종료할까요?\n점수와 팀 정보가 모두 지워지고 학생들 화면도 닫힙니다.`)) return;
+  const code = S.code;
+  unsubs.forEach((u) => u()); unsubs = [];
+  await remove(R(code));
+  localStorage.removeItem("tg_host_room");
+  history.replaceState(null, "", location.pathname);
+  showSetup();
+};
+
+// 만든 지 12시간이 지난 방은 자동으로 정리
+async function cleanOldRooms() {
+  try {
+    const s = await get(ref(db, "rooms"));
+    const upd = {};
+    Object.entries(s.val() || {}).forEach(([c, r]) => {
+      if (!r || !r.config || Date.now() - (r.config.created || 0) > 12 * 3600 * 1000) upd[c] = null;
+    });
+    if (Object.keys(upd).length) await update(ref(db, "rooms"), upd);
+  } catch (e) { console.warn(e); }
+}
 const qs = new URLSearchParams(location.search).get("room");
 const saved = qs || localStorage.getItem("tg_host_room");
 if (saved) openRoom(saved); else showSetup();

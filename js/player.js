@@ -49,16 +49,33 @@ function enter(pid) {
   onValue(ref(db, ".info/connected"), (s) => {
     if (s.val()) { onDisconnect(onl).set(false); set(onl, true); }
   });
-  onValue(R(S.code, "config"), (s) => { S.config = s.val(); render(); });
+  onValue(R(S.code, "config"), (s) => {
+    S.config = s.val();
+    if (!S.config) return roomClosed();
+    render();
+  });
   onValue(R(S.code, "state"), (s) => { S.state = s.val() || { phase: "lobby" }; render(); });
   onValue(R(S.code, "players"), (s) => {
     S.players = s.val() || {};
     S.me = S.players[pid] || null;
+    if (closed) return;
     if (!S.me) { localStorage.removeItem("tg_pid_" + S.code); location.reload(); return; }
     render();
   });
   onValue(R(S.code, "results"), (s) => { S.results = s.val() || {}; render(); });
   onValue(R(S.code, "scores"), (s) => { S.scores = s.val() || {}; render(); });
+}
+
+let closed = false;
+function roomClosed() {
+  closed = true;
+  if (view && view.stop) view.stop();
+  view = null; screenKey = "closed";
+  localStorage.removeItem("tg_pid_" + S.code);
+  teambar.style.background = "#1e293b"; teambar.innerHTML = "";
+  main.innerHTML = `<div class="center" style="gap:14px;margin-top:20vh">
+    <div style="font-size:72px">👋</div><h2 style="margin:0">방이 종료되었어요</h2>
+    <div class="muted">함께해 줘서 고마워요!</div></div>`;
 }
 
 const team = () => (S.me && S.me.team >= 0 && S.config ? S.config.teams[S.me.team] : null);
@@ -69,7 +86,7 @@ const totals = () => {
 };
 
 function render() {
-  if (!S.config || !S.state || !S.me) return;
+  if (closed || !S.config || !S.state || !S.me) return;
   const t = team();
   teambar.style.background = t ? t.color : "#1e293b";
   teambar.innerHTML = `<span>${t ? t.name + "팀" : "팀 정하는 중"}</span><span>${esc(S.me.name)}</span>`;
