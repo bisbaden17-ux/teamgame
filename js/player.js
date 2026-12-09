@@ -1,8 +1,9 @@
 // 학생(참가자) 휴대폰 화면
 import {
   ref, set, update, get, onValue, runTransaction, serverTimestamp, onDisconnect, db,
-  R, $, esc, GAMES, now, rosters, sec,
+  R, $, esc, GAMES, now, rosters, sec, roundKey, rng, seededShuffle,
 } from "./common.js";
+import { PUZZLE_IMG, MEMORY_ICONS } from "./art.js";
 import * as PB from "./pinball.js";
 
 const main = $("#main"), teambar = $("#teambar");
@@ -93,14 +94,14 @@ function render() {
   const st = S.state;
   let key;
   if (!t) key = "cards";
-  else if (st.phase === "play") key = `play:${st.game}:${st.startAt}`;
-  else key = `${st.phase}:${st.game ?? ""}`;
+  else if (st.phase === "play") key = `play:${st.game}:${st.round || 0}:${st.startAt}`;
+  else key = `${st.phase}:${st.game ?? ""}:${st.round || 0}`;
   if (key !== screenKey) {
     screenKey = key;
     if (view && view.stop) view.stop();
     view = null;
     if (key === "cards") view = viewCards();
-    else if (st.phase === "play") view = ({ pinball: gPinball, taps: gTaps, stop: gStop, gugu: gGugu, order: gOrder })[GAMES[st.game].key](st.game, st.startAt);
+    else if (st.phase === "play") view = ({ pinball: gPinball, taps: gTaps, stop: gStop, gugu: gGugu, order: gOrder, puzzle: gPuzzle, memory: gMemory })[GAMES[st.game].key](st.game, st.startAt, roundKey(st));
     else phaseView(st.phase)();
   } else if (!view && st.phase !== "play") phaseView(st.phase)();
 }
@@ -190,7 +191,7 @@ function loop(startAt, frame) {
 }
 
 // ---------- 1. 핀볼 ----------
-function gPinball(g, startAt) {
+function gPinball(g, startAt, gk) {
   main.style.padding = "0";
   main.innerHTML = `<canvas class="pcanvas" id="cv"></canvas>
     <div class="center" style="gap:6px;padding:8px 12px 12px">
@@ -202,17 +203,17 @@ function gPinball(g, startAt) {
   const usedKey = `tg_bump_${S.code}_${startAt}`;
   let used = !!localStorage.getItem(usedKey);
   const offs = [
-    onValue(R(S.code, `g/${g}/balls`), (s) => { balls = s.val() || []; }),
-    onValue(R(S.code, `g/${g}/f`), (s) => {
+    onValue(R(S.code, `g/${gk}/balls`), (s) => { balls = s.val() || []; }),
+    onValue(R(S.code, `g/${gk}/f`), (s) => {
       const f = s.val(); if (!f) return;
       prev = cur; cur = { b: PB.decode(f.s), t: f.t, e: f.e }; curAt = performance.now();
     }),
-    onValue(R(S.code, `g/${g}/out`), (s) => { out = s.val() || {}; }),
+    onValue(R(S.code, `g/${gk}/out`), (s) => { out = s.val() || {}; }),
   ];
   $("#bump").onclick = () => {
     if (used) return;
     used = true; localStorage.setItem(usedKey, "1");
-    set(R(S.code, `g/${g}/bump/${S.pid}`), true);
+    set(R(S.code, `g/${gk}/bump/${S.pid}`), true);
     if (navigator.vibrate) navigator.vibrate(60);
   };
   const stopLoop = loop(startAt, (el) => {
@@ -247,7 +248,7 @@ function gPinball(g, startAt) {
 }
 
 // ---------- 2. 연타 ----------
-function gTaps(g, startAt) {
+function gTaps(g, startAt, gk) {
   const t = team();
   main.innerHTML = `<div class="center" style="flex:1;gap:12px">
     <div style="font-size:28px;font-weight:800" id="cnt">0회</div>
@@ -266,27 +267,27 @@ function gTaps(g, startAt) {
     const p = performance.now();
     if (count !== sent && p - lastSend > 150) {
       sent = count; lastSend = p;
-      set(R(S.code, `g/${g}/taps/${S.pid}`), count);
+      set(R(S.code, `g/${gk}/taps/${S.pid}`), count);
     }
     btn.textContent = el < 0 ? "준비!" : el > LIMIT ? "끝!" : "연타!";
   });
-  return { stop() { stopLoop(); if (count !== sent) set(R(S.code, `g/${g}/taps/${S.pid}`), count); } };
+  return { stop() { stopLoop(); if (count !== sent) set(R(S.code, `g/${gk}/taps/${S.pid}`), count); } };
 }
 
 // ---------- 3. 10초 멈추기 ----------
-function gStop(g, startAt) {
+function gStop(g, startAt, gk) {
   main.innerHTML = `<div class="center" style="flex:1;gap:12px">
     <div class="stopclock" id="clk">0.0</div>
     <div id="res" style="font-size:24px;font-weight:800;min-height:34px"></div>
     <button class="mybig" id="stop" style="background:#ef4444">STOP</button></div>`;
   let mine = null;
-  const off = onValue(R(S.code, `g/${g}/rec/${S.pid}`), (s) => { if (s.val() != null) mine = s.val(); });
+  const off = onValue(R(S.code, `g/${gk}/rec/${S.pid}`), (s) => { if (s.val() != null) mine = s.val(); });
   $("#stop").addEventListener("pointerdown", (e) => {
     e.preventDefault();
     const el = now() - startAt;
     if (el <= 0 || mine != null) return;
     mine = el;
-    set(R(S.code, `g/${g}/rec/${S.pid}`), el);
+    set(R(S.code, `g/${gk}/rec/${S.pid}`), el);
     if (navigator.vibrate) navigator.vibrate(100);
   });
   const stopLoop = loop(startAt, (el) => {
@@ -306,7 +307,7 @@ function gStop(g, startAt) {
 }
 
 // ---------- 4. 구구단 릴레이 ----------
-function gGugu(g, startAt) {
+function gGugu(g, startAt, gk) {
   const my = S.me.team;
   main.innerHTML = `<div class="center" style="flex:1;gap:8px">
     <div class="muted" id="left"></div>
@@ -319,8 +320,8 @@ function gGugu(g, startAt) {
   let st = null, order = [], input = "", lastQ = "";
   const LIMIT = 60000, SKIP = 10000;
   const offs = [
-    onValue(R(S.code, `g/${g}/t/${my}`), (s) => { st = s.val(); }),
-    onValue(R(S.code, `g/${g}/order/${my}`), (s) => { order = s.val() || []; }),
+    onValue(R(S.code, `g/${gk}/t/${my}`), (s) => { st = s.val(); }),
+    onValue(R(S.code, `g/${gk}/order/${my}`), (s) => { order = s.val() || []; }),
   ];
   const myTurn = () => st && order.length && order[st.turn % order.length] === S.pid;
   const nq = () => ({ a: 2 + Math.floor(Math.random() * 8), b: 1 + Math.floor(Math.random() * 9) });
@@ -335,7 +336,7 @@ function gGugu(g, startAt) {
       const turn = st.turn;
       if (+input === st.a * st.b) {
         input = "";
-        await runTransaction(R(S.code, `g/${g}/t/${my}`), (c) => {
+        await runTransaction(R(S.code, `g/${gk}/t/${my}`), (c) => {
           if (!c || c.turn !== turn) return;
           return { ...c, ...nq(), turn: c.turn + 1, n: c.n + 1, at: now() };
         });
@@ -365,7 +366,7 @@ function gGugu(g, startAt) {
     // 차례인 친구가 10초 동안 못 풀면(자리에 없으면) 다음 사람으로 넘기기
     if (!over && el > 0 && now() - st.at > SKIP && order.length > 1) {
       const turn = st.turn;
-      runTransaction(R(S.code, `g/${g}/t/${my}`), (c) => {
+      runTransaction(R(S.code, `g/${gk}/t/${my}`), (c) => {
         if (!c || c.turn !== turn || now() - c.at <= SKIP) return;
         return { ...c, turn: c.turn + 1, at: now() };
       });
@@ -375,43 +376,125 @@ function gGugu(g, startAt) {
   return { stop() { stopLoop(); offs.forEach((o) => o()); } };
 }
 
-// ---------- 5. 1~16 ----------
-function gOrder(g, startAt) {
-  const nums = Array.from({ length: 16 }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
-  main.innerHTML = `<div class="center" style="flex:1;gap:14px">
-    <div style="font-size:26px;font-weight:800" id="info">준비!</div>
-    <div class="grid16" id="grid">${nums.map((n) => `<button data-n="${n}">${n}</button>`).join("")}</div></div>`;
-  let next = 1, mine = null;
-  const LIMIT = 60000;
-  const off = onValue(R(S.code, `g/${g}/rec/${S.pid}`), (s) => { if (s.val() != null) mine = s.val(); });
-  $("#grid").addEventListener("pointerdown", (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    e.preventDefault();
+// 개인 기록 저장 + 화면 위 시간 표시 (숫자, 퍼즐, 짝맞추기 공통)
+function timedGame(g, startAt, gk, limit, build) {
+  main.innerHTML = `<div class="center" style="flex:1;gap:12px">
+    <div style="font-size:24px;font-weight:800" id="info">준비!</div>
+    <div id="board" style="width:100%;display:flex;flex-direction:column;align-items:center;gap:10px"></div></div>`;
+  let mine = null, api = null, lim = limit;
+  const done = () => {
+    if (mine != null) return;
     const el = now() - startAt;
-    if (el < 0 || el > LIMIT || mine != null) return;
-    if (+b.dataset.n === next) {
-      b.classList.add("done"); next++;
-      if (next > 16) { mine = el; set(R(S.code, `g/${g}/rec/${S.pid}`), el); if (navigator.vibrate) navigator.vibrate(120); }
-    } else { b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake"); }
-  });
+    mine = el; set(R(S.code, `g/${gk}/rec/${S.pid}`), el);
+    if (navigator.vibrate) navigator.vibrate(120);
+  };
+  const offs = [
+    onValue(R(S.code, `g/${gk}/rec/${S.pid}`), (s) => { if (s.val() != null) mine = s.val(); }),
+    onValue(R(S.code, `g/${gk}`), (s) => {
+      if (api) return;
+      const d = s.val(); if (!d || d.seed == null) return;
+      api = build($("#board"), d, done, () => mine == null && now() - startAt >= 0 && now() - startAt <= lim);
+      if (api.limit) lim = api.limit;
+    }),
+  ];
   const stopLoop = loop(startAt, (el) => {
-    $("#grid").style.visibility = el < 0 ? "hidden" : "visible";
-    if (mine != null) {
-      $("#info").innerHTML = `완료! <span style="color:#facc15">${sec(mine)}초</span>`;
-      main.querySelectorAll("#grid button").forEach((b) => b.classList.add("done"));
-    } else $("#info").textContent = el < 0 ? "준비!" : el > LIMIT ? "시간 끝!" : `다음 숫자: ${next}  ·  ${(el / 1000).toFixed(1)}초`;
+    $("#board").style.visibility = el < 0 ? "hidden" : "visible";
+    if (mine != null) { $("#info").innerHTML = `완료! <span style="color:#facc15">${sec(mine)}초</span>`; api && api.finish && api.finish(); }
+    else $("#info").textContent = el < 0 ? "준비!" : el > lim ? "시간 끝!" : `${api && api.status ? api.status() + "  ·  " : ""}${(el / 1000).toFixed(1)}초`;
   });
-  return { stop() { stopLoop(); off(); } };
+  return { stop() { stopLoop(); offs.forEach((o) => o()); } };
+}
+
+// ---------- 5. 숫자 순서대로 ----------
+const ORDER_LIMITS = { 16: 60000, 25: 90000, 36: 120000 };
+function gOrder(g, startAt, gk) {
+  let n = 16;
+  return timedGame(g, startAt, gk, 120000, (box, d, done, can) => {
+    n = d.n || 16;
+    const nums = Array.from({ length: n }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
+    box.innerHTML = `<div class="grid16 n${n}" id="grid">${nums.map((k) => `<button data-n="${k}">${k}</button>`).join("")}</div>`;
+    let next = 1;
+    $("#grid").addEventListener("pointerdown", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      e.preventDefault();
+      if (!can()) return;
+      if (+b.dataset.n === next) { b.classList.add("done"); next++; if (next > n) done(); }
+      else { b.classList.remove("shake"); void b.offsetWidth; b.classList.add("shake"); }
+    });
+    return { limit: ORDER_LIMITS[n] || 60000, status: () => `다음 숫자: ${Math.min(next, n)}`, finish: () => box.querySelectorAll("button").forEach((b) => b.classList.add("done")) };
+  });
+}
+
+// ---------- 6. 그림 슬라이딩 퍼즐 (4×4) ----------
+function gPuzzle(g, startAt, gk) {
+  return timedGame(g, startAt, gk, 180000, (box, d, done, can) => {
+    const N = 4, rand = rng(d.seed);
+    // 완성된 상태에서 무작위로 밀어서 섞기 (항상 풀 수 있음). 모두 같은 배치
+    let cells = Array.from({ length: 16 }, (_, i) => i); // cells[위치] = 조각 번호, 15 = 빈칸
+    let empty = 15, prev = -1;
+    for (let k = 0; k < 160; k++) {
+      const r = Math.floor(empty / N), c = empty % N;
+      const nb = [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].filter(([y, x]) => y >= 0 && y < N && x >= 0 && x < N).map(([y, x]) => y * N + x).filter((p) => p !== prev);
+      const p = nb[Math.floor(rand() * nb.length)];
+      cells[empty] = cells[p]; cells[p] = 15; prev = empty; empty = p;
+    }
+    box.innerHTML = `<div style="display:flex;gap:12px;align-items:center"><div class="puz-ref" style="background-image:${PUZZLE_IMG}"></div>
+      <div class="muted" style="text-align:left">완성 그림<br>빈칸 옆 조각을 누르세요</div></div>
+      <div class="puz" id="puz">${Array.from({ length: 15 }, (_, t) => `<div class="tile" data-t="${t}"><div style="background-image:${PUZZLE_IMG};background-position:${(t % N) * 100 / 3}% ${Math.floor(t / N) * 100 / 3}%"><span>${t + 1}</span></div></div>`).join("")}</div>`;
+    const tiles = [...box.querySelectorAll(".tile")];
+    let moves = 0;
+    const place = () => cells.forEach((t, pos) => { if (t < 15) tiles[t].style.transform = `translate(${(pos % N) * 100}%, ${Math.floor(pos / N) * 100}%)`; });
+    place();
+    $("#puz").addEventListener("pointerdown", (e) => {
+      const el = e.target.closest(".tile"); if (!el || !can()) return;
+      e.preventDefault();
+      const pos = cells.indexOf(+el.dataset.t);
+      const r = Math.floor(pos / N), c = pos % N, er = Math.floor(empty / N), ec = empty % N;
+      if (r !== er && c !== ec) return;
+      // 같은 줄이면 여러 칸도 한 번에 밀기
+      const step = r === er ? (c < ec ? -1 : 1) : (r < er ? -N : N);
+      while (empty !== pos) { const nx = empty + step; cells[empty] = cells[nx]; cells[nx] = 15; empty = nx; }
+      moves++; place();
+      if (cells.every((t, i) => t === i)) { $("#puz").classList.add("solved"); done(); }
+    });
+    return { status: () => `${moves}번 움직임` };
+  });
+}
+
+// ---------- 7. 카드 짝맞추기 (10쌍) ----------
+function gMemory(g, startAt, gk) {
+  return timedGame(g, startAt, gk, 120000, (box, d, done, can) => {
+    const deck = seededShuffle([...MEMORY_ICONS, ...MEMORY_ICONS], rng(d.seed));
+    box.innerHTML = `<div class="mem" id="mem">${deck.map((ic, i) => `<button data-i="${i}"><div class="in"><div class="f">?</div><div class="b">${ic}</div></div></button>`).join("")}</div>`;
+    const btns = [...box.querySelectorAll("#mem button")];
+    let open = [], found = 0, lock = false;
+    $("#mem").addEventListener("pointerdown", (e) => {
+      const b = e.target.closest("button"); if (!b || lock || !can()) return;
+      e.preventDefault();
+      if (b.classList.contains("open") || b.classList.contains("done")) return;
+      b.classList.add("open"); open.push(b);
+      if (open.length < 2) return;
+      const [x, y] = open; open = [];
+      if (deck[x.dataset.i] === deck[y.dataset.i]) {
+        x.classList.replace("open", "done"); y.classList.replace("open", "done"); found++;
+        if (found === MEMORY_ICONS.length) done();
+      } else {
+        lock = true;
+        setTimeout(() => { x.classList.remove("open"); y.classList.remove("open"); lock = false; }, 650);
+      }
+    });
+    return { status: () => `찾은 짝 ${found}/${MEMORY_ICONS.length}` };
+  });
 }
 
 // ---------- 결과 ----------
 function viewResult() {
-  const g = S.state.game, rows = S.results[g];
+  const g = S.state.game, rows = S.results[roundKey(S.state)];
   if (!rows) { main.innerHTML = '<div class="center" style="margin-top:20vh"><h2>결과 집계 중…</h2></div>'; return; }
   const mine = rows.find((r) => r.team === S.me.team);
   const tot = totals();
   main.innerHTML = `<div class="center" style="gap:10px;margin-top:4vh">
-    <div class="muted">${GAMES[g].title} 결과</div>
+    <div class="muted">${GAMES[g].title}${S.state.round ? ` (${S.state.round + 1}회차)` : ""} 결과</div>
     <div style="font-size:72px">${["", "🥇", "🥈", "🥉"][mine.rank] || "👏"}</div>
     <div class="reveal" style="margin:0">우리 팀 ${mine.rank}등</div>
     <div style="font-size:22px">+${mine.pts}점 (누적 ${tot[S.me.team]}점)</div>

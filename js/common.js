@@ -32,8 +32,12 @@ export const GAMES = [
     rule: "시계는 처음 3초만 보여요. 마음속으로 세다가 딱 10초라고 생각될 때 STOP! 10초에 가까울수록 좋고, 팀 평균 오차로 순위를 정합니다." },
   { key: "gugu", title: "구구단 릴레이", icon: "✖️",
     rule: "팀원이 순서대로 한 문제씩 풉니다. 내 차례에 정답을 맞히면 다음 사람에게 넘어가요. 60초 동안 가장 많이 맞힌 팀이 1등!" },
-  { key: "order", title: "1~16 순서대로 누르기", icon: "🔢",
-    rule: "휴대폰에 1부터 16까지 숫자가 섞여 나옵니다. 1부터 순서대로 빠르게 누르세요. 팀 평균 기록이 빠른 팀이 1등!" },
+  { key: "order", title: "숫자 순서대로 누르기", icon: "🔢",
+    rule: "휴대폰에 숫자판(1~16, 1~25, 1~36 중 선생님이 고른 크기)이 섞여 나옵니다. 1부터 순서대로 빠르게 누르세요. 팀 평균 기록이 빠른 팀이 1등!" },
+  { key: "puzzle", title: "그림 슬라이딩 퍼즐", icon: "🧩",
+    rule: "16칸 그림 퍼즐이 섞여 있어요. 빈칸 옆 조각을 눌러 밀면서 그림을 완성하세요. 팀 평균 완성 시간이 짧은 팀이 1등!" },
+  { key: "memory", title: "카드 짝맞추기", icon: "🃏",
+    rule: "카드 20장 속에 같은 그림이 두 장씩 숨어 있어요. 두 장을 뒤집어 짝을 모두 찾으세요. 팀 평균 기록이 빠른 팀이 1등!" },
 ];
 
 export const COUNTDOWN_MS = 3500;
@@ -99,3 +103,22 @@ export function rankRows(rows, higherIsBetter) {
 }
 
 export const sec = (ms, d = 2) => (ms / 1000).toFixed(d);
+
+// 회차 구분: 같은 게임을 "한 번 더" 하면 round가 1, 2…로 늘어납니다
+export const roundKey = (st) => `r${st.game}_${st.round || 0}`;
+
+// 모두에게 같은 배치를 주기 위한 난수
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+export function seededShuffle(arr, rand) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}

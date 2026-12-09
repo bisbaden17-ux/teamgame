@@ -1,9 +1,11 @@
 // 관리자(진행자) 화면
 import {
   db, ref, set, update, get, onValue, remove, R, $, esc, shuffle, planTeams, rosters,
-  GAMES, COUNTDOWN_MS, now, pointsFor, rankRows, sec,
+  GAMES, COUNTDOWN_MS, now, pointsFor, rankRows, sec, roundKey,
 } from "./common.js";
 import * as PB from "./pinball.js";
+import { Music } from "./music.js";
+import { hamster, darker } from "./art.js";
 
 const main = $("#main"), bar = $("#bar");
 const S = { code: null, config: null, players: {}, state: null, results: {}, scores: {} };
@@ -94,7 +96,8 @@ function render() {
   $("#topinfo").textContent = `방 번호 ${S.code} · 참가 ${n}명`;
   const tot = totals();
   $("#topscore").innerHTML = st.phase === "lobby" ? "" : teamsOf().map((t, i) => chip(i, ` ${tot[i]}`)).join(" ");
-  const key = `${st.phase}:${st.game ?? ""}:${st.startAt ?? ""}`;
+  const key = `${st.phase}:${st.game ?? ""}:${st.round ?? 0}:${st.startAt ?? ""}`;
+  Music.play(st.phase === "play" ? GAMES[st.game].key : st.phase);
   if (key !== screenKey) {
     screenKey = key;
     stopRunner();
@@ -192,15 +195,26 @@ function viewTeams(fresh) {
   if (fresh) setBar([["첫 게임으로", () => goIntro(0)], ["대기실로 돌아가기", () => update(R(S.code), { state: { phase: "lobby" } }), "ghost"]]);
 }
 
-const goIntro = (g) => set(R(S.code, "state"), { phase: "intro", game: g });
+const goIntro = (g, round = 0) => set(R(S.code, "state"), { phase: "intro", game: g, round });
+const roundsOf = (g) => Object.keys(S.results || {}).filter((k) => k.startsWith(`r${g}_`)).map((k) => +k.split("_")[1]);
+const roundLabel = (st) => (st.round ? ` (${st.round + 1}회차)` : "");
+
+// 숫자 순서 게임 크기 (16, 25, 36)
+let orderN = +(localStorage.getItem("tg_orderN") || 16);
+const ORDER_LIMITS = { 16: 60000, 25: 90000, 36: 120000 };
 
 function viewIntro() {
   const g = S.state.game, G = GAMES[g];
   main.innerHTML = `<div class="center intro">
-    <div class="muted" style="font-size:24px">${g + 1}번째 게임</div>
+    <div class="muted" style="font-size:24px">${g + 1}번째 게임${roundLabel(S.state)}</div>
     <div class="icon">${G.icon}</div><h1>${G.title}</h1>
     ${isDouble(g) ? '<div class="badge2x">점수 2배!</div>' : ""}
-    <p>${G.rule}</p></div>`;
+    <p>${G.rule}</p>
+    ${G.key === "order" ? `<div class="sizes">${[16, 25, 36].map((n) => `<button class="btn ${n === orderN ? "" : "ghost"}" data-n="${n}">1~${n}</button>`).join("")}</div>` : ""}
+    </div>`;
+  main.querySelectorAll(".sizes button").forEach((b) => (b.onclick = () => {
+    orderN = +b.dataset.n; localStorage.setItem("tg_orderN", orderN); viewIntro();
+  }));
   setBar([["게임 시작 (스페이스바)", () => startGame(g)], ["건너뛰기", () => (g + 1 < GAMES.length ? goIntro(g + 1) : set(R(S.code, "state"), { phase: "final" })), "ghost"]]);
 }
 
@@ -208,10 +222,12 @@ function viewIntro() {
 async function startGame(g) {
   const ro = rosters(S.players, teamsOf().length);
   const startAt = now() + COUNTDOWN_MS;
-  const upd = { [`g/${g}`]: null, [`results/${g}`]: null, [`scores/${g}`]: null };
+  const round = S.state.round || 0, rk = roundKey({ game: g, round });
+  const seed = Math.floor(Math.random() * 1e9);
+  const upd = { [`g/${rk}`]: { seed, n: orderN }, [`results/${rk}`]: null, [`scores/${rk}`]: null };
   if (GAMES[g].key === "pinball") {
     const list = shuffle(ro.flat()).map((p) => ({ id: p.id, name: p.name, team: p.team }));
-    upd[`g/${g}`] = { balls: list };
+    upd[`g/${rk}`] = { balls: list };
   }
   if (GAMES[g].key === "gugu") {
     const t = {}, order = {};
@@ -219,9 +235,9 @@ async function startGame(g) {
       order[i] = r.map((p) => p.id);
       t[i] = { a: 2 + Math.floor(Math.random() * 8), b: 1 + Math.floor(Math.random() * 9), turn: 0, n: 0, at: startAt };
     });
-    upd[`g/${g}`] = { t, order };
+    upd[`g/${rk}`] = { t, order };
   }
-  upd.state = { phase: "play", game: g, startAt };
+  upd.state = { phase: "play", game: g, round, startAt };
   await update(R(S.code), upd);
 }
 
@@ -230,7 +246,8 @@ function stopRunner() { if (runner) { runner.stop(); runner = null; } }
 function viewPlay() {
   const g = S.state.game, startAt = S.state.startAt;
   const key = GAMES[g].key;
-  runner = ({ pinball: runPinball, taps: runTaps, stop: runStop, gugu: runGugu, order: runOrder })[key](g, startAt);
+  const gk = roundKey(S.state);
+  runner = ({ pinball: runPinball, taps: runTaps, stop: runStop, gugu: runGugu, order: runTimed, puzzle: runTimed, memory: runTimed })[key](g, startAt, gk);
   setBar([["지금 끝내고 결과 보기", () => runner && runner.finish(), "ghost"], ["다시 시작", () => startGame(g), "ghost"]]);
 }
 
@@ -242,8 +259,12 @@ function loop(startAt, frame) {
   const tick = () => {
     if (!alive) return;
     const left = startAt - now();
-    if (left > 0) { ov.classList.remove("hidden"); ov.textContent = Math.ceil(left / 1000 - 0.5) || "시작!"; }
-    else if (left > -700) ov.textContent = "시작!";
+    if (left > 0) {
+      ov.classList.remove("hidden");
+      const txt = Math.ceil(left / 1000 - 0.5) || "시작!";
+      if (ov.textContent !== String(txt)) Music.beep(txt === "시작!" ? 1320 : 660, txt === "시작!" ? 0.4 : 0.15);
+      ov.textContent = txt;
+    } else if (left > -700) ov.textContent = "시작!";
     else ov.classList.add("hidden");
     frame(now() - startAt);
     raf = requestAnimationFrame(tick);
@@ -258,19 +279,20 @@ async function finishGame(g, rows, higherIsBetter) {
   rankRows(rows, higherIsBetter);
   const n = teamsOf().length, scores = {};
   rows.forEach((r) => { r.pts = pointsFor(r.rank, n, isDouble(g)); scores[r.team] = r.pts; });
-  await update(R(S.code), { [`results/${g}`]: rows, [`scores/${g}`]: scores, state: { phase: "result", game: g } });
+  const rk = roundKey(S.state);
+  await update(R(S.code), { [`results/${rk}`]: rows, [`scores/${rk}`]: scores, state: { phase: "result", game: g, round: S.state.round || 0 } });
 }
 
 // ---------- 1. 핀볼 ----------
-function runPinball(g, startAt) {
+function runPinball(g, startAt, gk) {
   main.innerHTML = `<div class="pinball-host">
     <canvas id="cv"></canvas>
     <div class="side card-box"><h3>살아남은 공</h3><div id="alive"></div><h3 style="margin-top:20px">탈락</h3><div class="feed" id="feed"></div></div></div>`;
   const cv = $("#cv"), ctx = cv.getContext("2d");
   let sim = null, ended = false, lastSend = 0, lastT = performance.now(), outUpd = {}, slow = 1;
   const cam = PB.makeCam(), used = new Set(), feed = [];
-  const offBalls = onValue(R(S.code, `g/${g}/balls`), (s) => { if (!sim && s.val()) sim = PB.createSim(s.val()); });
-  const offBump = onValue(R(S.code, `g/${g}/bump`), (s) => {
+  const offBalls = onValue(R(S.code, `g/${gk}/balls`), (s) => { if (!sim && s.val()) sim = PB.createSim(s.val()); });
+  const offBump = onValue(R(S.code, `g/${gk}/bump`), (s) => {
     Object.keys(s.val() || {}).forEach((id) => { if (!used.has(id) && sim && now() > startAt) { used.add(id); PB.bump(sim, id); } });
   });
   const stopLoop = loop(startAt, (el) => {
@@ -296,7 +318,7 @@ function runPinball(g, startAt) {
     PB.follow(cam, focus, dt, zoom);
     if (t - lastSend > 100) {
       lastSend = t;
-      update(R(S.code, `g/${g}`), { f: { s: PB.encode(sim), t: +sim.t.toFixed(3), e: ended ? 1 : 0 }, ...outUpd });
+      update(R(S.code, `g/${gk}`), { f: { s: PB.encode(sim), t: +sim.t.toFixed(3), e: ended ? 1 : 0 }, ...outUpd });
       outUpd = {};
       const cnt = teamsOf().map((x, i) => sim.balls.filter((b) => b.team === i && b.alive).length);
       $("#alive").innerHTML = teamsOf().map((x, i) => `<div class="alive-row">${chip(i)} <b>${cnt[i]}</b>개</div>`).join("")
@@ -328,15 +350,15 @@ function runPinball(g, startAt) {
 
 // ---------- 2. 연타 레이스 ----------
 const TAP_GOAL = 100, TAP_LIMIT = 20000;
-function runTaps(g, startAt) {
+function runTaps(g, startAt, gk) {
   const ro = teamMembers();
   main.innerHTML = `<div class="race">
     <div style="text-align:center;font-size:40px;font-weight:900" id="clock"></div>
     ${teamsOf().map((t, i) => `<div class="lane"><div class="fill" id="fill${i}" style="background:${t.color};width:0"></div>
       <div class="lbl" style="color:${t.color}">${t.name}</div><div class="goal"></div>
-      <div class="val" id="val${i}"></div><div class="runner" id="run${i}" style="left:8%">🏃</div></div>`).join("")}</div>`;
+      <div class="val" id="val${i}"></div><div class="runner" id="run${i}" style="left:8%">${hamster(t.color, darker(t.color))}</div></div>`).join("")}</div>`;
   let taps = {}, done = {}, ended = false;
-  const off = onValue(R(S.code, `g/${g}/taps`), (s) => { taps = s.val() || {}; });
+  const off = onValue(R(S.code, `g/${gk}/taps`), (s) => { taps = s.val() || {}; });
   const avg = (i) => ro[i].length ? ro[i].reduce((a, p) => a + (taps[p.id] || 0), 0) / ro[i].length : 0;
   const stopLoop = loop(startAt, (el) => {
     if (ended) return;
@@ -345,6 +367,8 @@ function runTaps(g, startAt) {
       const a = avg(i), p = Math.min(1, a / TAP_GOAL);
       if (p >= 1 && done[i] == null && el > 0) done[i] = el;
       $(`#run${i}`).style.left = `${6 + p * 84}%`;
+      $(`#run${i}`).classList.toggle("moving", el > 0 && done[i] == null);
+      $(`#run${i}`).classList.toggle("won", done[i] != null);
       $(`#fill${i}`).style.width = `${p * 90}%`;
       $(`#val${i}`).textContent = done[i] != null ? `🏁 ${sec(done[i])}초` : `${a.toFixed(0)}`;
     });
@@ -363,14 +387,14 @@ function runTaps(g, startAt) {
 
 // ---------- 3. 10초 멈추기 ----------
 const STOP_LIMIT = 25000;
-function runStop(g, startAt) {
+function runStop(g, startAt, gk) {
   const ro = teamMembers();
   main.innerHTML = `<div class="center" style="height:100%;gap:20px">
     <div style="font-size:40px;font-weight:800">마음속으로 10초를 세고 STOP!</div>
     <div class="bigclock" id="clock">0.0</div>
     <div class="progress-teams" id="prog"></div></div>`;
   let rec = {}, ended = false;
-  const off = onValue(R(S.code, `g/${g}/rec`), (s) => { rec = s.val() || {}; });
+  const off = onValue(R(S.code, `g/${gk}/rec`), (s) => { rec = s.val() || {}; });
   const stopLoop = loop(startAt, (el) => {
     if (ended) return;
     $("#clock").textContent = el < 0 ? "0.0" : el < 3000 ? (el / 1000).toFixed(1) : "???";
@@ -394,12 +418,12 @@ function runStop(g, startAt) {
 
 // ---------- 4. 구구단 릴레이 ----------
 const GUGU_LIMIT = 60000;
-function runGugu(g, startAt) {
+function runGugu(g, startAt, gk) {
   main.innerHTML = `<div class="center" style="height:100%;gap:10px">
     <div style="font-size:40px;font-weight:800" id="msg">팀별로 준비!</div>
     <div class="bigclock" id="clock">60</div></div>`;
   let t = {}, ended = false;
-  const off = onValue(R(S.code, `g/${g}/t`), (s) => { t = s.val() || {}; });
+  const off = onValue(R(S.code, `g/${gk}/t`), (s) => { t = s.val() || {}; });
   const stopLoop = loop(startAt, (el) => {
     if (ended) return;
     $("#clock").textContent = el < 0 ? "60" : Math.max(0, Math.ceil((GUGU_LIMIT - el) / 1000));
@@ -416,27 +440,34 @@ function runGugu(g, startAt) {
 }
 
 // ---------- 5. 1~16 순서대로 ----------
-const ORDER_LIMIT = 60000;
-function runOrder(g, startAt) {
-  const ro = teamMembers();
+// 개인 기록 게임 (숫자 순서, 퍼즐, 짝맞추기): 팀 평균 시간으로 순위
+const TIMED = {
+  order: { title: (n) => `1부터 ${n}까지 순서대로!`, limit: (n) => ORDER_LIMITS[n] || 60000 },
+  puzzle: { title: () => "그림 퍼즐을 완성하세요!", limit: () => 180000 },
+  memory: { title: () => "같은 그림 짝을 모두 찾으세요!", limit: () => 120000 },
+};
+function runTimed(g, startAt, gk) {
+  const ro = teamMembers(), T = TIMED[GAMES[g].key];
+  const n = GAMES[g].key === "order" ? orderN : 0, LIMIT = T.limit(n);
   main.innerHTML = `<div class="center" style="height:100%;gap:20px">
-    <div style="font-size:40px;font-weight:800">1부터 16까지 순서대로!</div>
+    <div style="font-size:40px;font-weight:800">${T.title(n)}</div>
     <div class="bigclock" id="clock">0.0</div>
+    <div class="muted" style="font-size:22px">제한 시간 ${LIMIT / 1000}초</div>
     <div class="progress-teams" id="prog"></div></div>`;
   let rec = {}, ended = false;
-  const off = onValue(R(S.code, `g/${g}/rec`), (s) => { rec = s.val() || {}; });
+  const off = onValue(R(S.code, `g/${gk}/rec`), (s) => { rec = s.val() || {}; });
   const stopLoop = loop(startAt, (el) => {
     if (ended) return;
-    $("#clock").textContent = el < 0 ? "0.0" : (Math.min(el, ORDER_LIMIT) / 1000).toFixed(1);
+    $("#clock").textContent = el < 0 ? "0.0" : (Math.min(el, LIMIT) / 1000).toFixed(1);
     $("#prog").innerHTML = teamsOf().map((t, i) => chip(i, ` 완료 ${ro[i].filter((p) => rec[p.id] != null).length}/${ro[i].length}`)).join("");
     const all = ro.flat().every((p) => rec[p.id] != null);
-    if (el > ORDER_LIMIT || (all && el > 0)) { ended = true; setTimeout(finish, 800); }
+    if (el > LIMIT + 500 || (all && el > 0)) { ended = true; setTimeout(finish, 800); }
   });
   function finish() {
     ended = true;
     const rows = teamsOf().map((t, i) => {
       if (!ro[i].length) return { team: i, score: 1e9, label: "-" };
-      const ts = ro[i].map((p) => (rec[p.id] != null ? rec[p.id] : ORDER_LIMIT));
+      const ts = ro[i].map((p) => (rec[p.id] != null ? rec[p.id] : LIMIT));
       const a = ts.reduce((x, y) => x + y, 0) / ts.length;
       return { team: i, score: a, label: `평균 ${sec(a)}초`,
         detail: ro[i].map((p) => `${esc(p.name)} ${rec[p.id] != null ? sec(rec[p.id]) + "초" : "못 끝냄"}`).join(" · ") };
@@ -448,16 +479,17 @@ function runOrder(g, startAt) {
 
 // ---------- 결과 ----------
 function viewResult(fresh) {
-  const g = S.state.game, rows = S.results[g];
+  const g = S.state.game, round = S.state.round || 0, rows = S.results[roundKey(S.state)];
   if (fresh) {
     const last = g + 1 >= GAMES.length;
     setBar([[last ? "최종 결과 보기" : "다음 게임", () => (last ? set(R(S.code, "state"), { phase: "final" }) : goIntro(g + 1))],
-      ["이 게임 다시 하기", () => goIntro(g), "ghost"]]);
+      ["↺ 다시 하기 (이번 기록 지움)", () => goIntro(g, round), "ghost"],
+      ["＋ 한 번 더 하기 (기록 유지)", () => goIntro(g, Math.max(round, ...roundsOf(g)) + 1), "ghost"]]);
   }
   if (!rows) { main.innerHTML = '<h1 style="text-align:center">결과 집계 중…</h1>'; return; }
   const tot = totals();
   const medal = (r) => ["", "🥇", "🥈", "🥉"][r] || r;
-  main.innerHTML = `<h1 style="text-align:center;margin:0 0 6px">${GAMES[g].icon} ${GAMES[g].title} 결과 ${isDouble(g) ? '<span class="badge2x">2배</span>' : ""}</h1>
+  main.innerHTML = `<h1 style="text-align:center;margin:0 0 6px">${GAMES[g].icon} ${GAMES[g].title}${roundLabel(S.state)} 결과 ${isDouble(g) ? '<span class="badge2x">2배</span>' : ""}</h1>
     <div class="muted" style="text-align:center;margin-bottom:16px">게임 ${g + 1} / ${GAMES.length}</div>
     <table class="res"><tr><th>순위</th><th>팀</th><th>기록</th><th>이번 점수</th><th>누적</th></tr>
     ${rows.map((r) => `<tr><td class="rank">${medal(r.rank)}</td><td>${chip(r.team)}</td>
@@ -480,6 +512,14 @@ function viewFinal(fresh) {
 }
 
 // ---------- 시작 ----------
+// 배경음악 켜기/끄기 (브라우저는 첫 클릭 뒤에만 소리를 허락합니다)
+const muteBtn = $("#mute");
+const showMute = () => { muteBtn.textContent = Music.muted ? "🔇 음악 꺼짐" : "🔊 음악 켜짐"; };
+muteBtn.onclick = (e) => { e.stopPropagation(); Music.toggle(); showMute(); };
+showMute();
+document.addEventListener("pointerdown", () => Music.unlock());
+document.addEventListener("keydown", () => Music.unlock());
+
 // 방 종료: 방 데이터를 모두 지우고, 학생 화면에는 '방이 종료되었어요'가 나옵니다
 $("#endRoom").onclick = async () => {
   if (!S.code || !confirm(`${S.code}번 방을 종료할까요?\n점수와 팀 정보가 모두 지워지고 학생들 화면도 닫힙니다.`)) return;

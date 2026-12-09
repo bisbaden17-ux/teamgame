@@ -54,7 +54,23 @@ input { font: inherit; }
 .race { display: grid; gap: 14px; height: 100%; align-content: center; }
 .lane { position: relative; height: 70px; background: #1e293b; border-radius: 14px; overflow: hidden; }
 .lane .fill { position: absolute; inset: 0 auto 0 0; opacity: .35; }
-.lane .runner { position: absolute; top: 4px; font-size: 52px; transition: left .15s linear; transform: translateX(-50%) scaleX(-1); }
+.lane { height: 84px; }
+.lane .runner { position: absolute; top: 2px; width: 80px; height: 80px; transition: left .15s linear; transform: translateX(-50%); z-index: 3; }
+.lane .runner svg { width: 100%; height: 100%; overflow: visible; }
+.ham .bob, .ham .legA, .ham .legB, .ham .armA { transform-box: fill-box; }
+.ham .bob { transform-origin: 50% 100%; }
+.ham .legA, .ham .legB { transform-origin: 50% 0; }
+.ham .armA { transform-origin: 50% 10%; }
+.moving .ham .bob { animation: hbob .28s ease-in-out infinite alternate; }
+.moving .ham .legA { animation: hleg .28s ease-in-out infinite alternate; }
+.moving .ham .legB { animation: hleg .28s ease-in-out infinite alternate-reverse; }
+.moving .ham .armA { animation: harm .28s ease-in-out infinite alternate; }
+.won .ham { animation: hop .5s ease-in-out infinite alternate; }
+@keyframes hbob { from { transform: translateY(0); } to { transform: translateY(-5px); } }
+@keyframes hleg { from { transform: rotate(-32deg); } to { transform: rotate(32deg); } }
+@keyframes harm { from { transform: rotate(40deg); } to { transform: rotate(-40deg); } }
+@keyframes hop { from { transform: translateY(0); } to { transform: translateY(-14px) rotate(-6deg); } }
+.sizes { display: flex; gap: 12px; }
 .lane .lbl { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); font-weight: 800; font-size: 22px; z-index: 2; }
 .lane .goal { position: absolute; right: 60px; top: 0; bottom: 0; width: 6px; background: repeating-linear-gradient(#fff 0 8px, #000 8px 16px); }
 .lane .val { position: absolute; right: 74px; top: 50%; transform: translateY(-50%); font-size: 20px; font-weight: 700; }
@@ -100,4 +116,25 @@ table.res .detail { font-size: 15px; color: #94a3b8; }
 .shake { animation: shake .3s; }
 @keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
 .pcanvas { width: 100%; flex: 1; min-height: 55vh; display: block; }
-.pov { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 140px; font-weight: 900; background: rgba(11,16,32,.85); z-index: 20; }
+.pov { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; font-size: clamp(64px, 26vw, 140px); white-space: nowrap; font-weight: 900; background: rgba(11,16,32,.85); z-index: 20; }
+
+/* 슬라이딩 퍼즐 */
+.puz { position: relative; width: min(92vw, 420px); aspect-ratio: 1; background: #1e293b; border-radius: 12px; touch-action: manipulation; }
+.puz .tile { position: absolute; width: 25%; height: 25%; padding: 2px; transition: transform .12s ease-out; }
+.puz .tile div { width: 100%; height: 100%; border-radius: 6px; background-size: 400% 400%; position: relative; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+.puz .tile span { position: absolute; left: 4px; top: 2px; font-size: 12px; font-weight: 800; color: #fff; text-shadow: 0 0 3px #000; }
+.puz.solved .tile div { box-shadow: none; border-radius: 0; }
+.puz-ref { width: 84px; height: 84px; border-radius: 8px; background-size: cover; border: 2px solid #334155; }
+/* 짝맞추기 */
+.mem { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; width: min(92vw, 400px); }
+.mem button { aspect-ratio: 3/4; perspective: 600px; background: none; padding: 0; }
+.mem .in { position: relative; width: 100%; height: 100%; transition: transform .3s; transform-style: preserve-3d; }
+.mem button.open .in, .mem button.done .in { transform: rotateY(180deg); }
+.mem .f, .mem .b { position: absolute; inset: 0; border-radius: 10px; backface-visibility: hidden; display: flex; align-items: center; justify-content: center; }
+.mem .f { background: linear-gradient(135deg, #6366f1, #ec4899); border: 3px solid #e0e7ff; font-size: 22px; color: #fff; }
+.mem .b { background: #f8fafc; transform: rotateY(180deg); font-size: 40px; }
+.mem button.done .b { background: #bbf7d0; }
+.grid16.n25 { grid-template-columns: repeat(5, 1fr); }
+.grid16.n36 { grid-template-columns: repeat(6, 1fr); }
+.grid16.n25 button { font-size: 26px; }
+.grid16.n36 button { font-size: 20px; }
